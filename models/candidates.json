@@ -1,0 +1,21 @@
+{
+  "similarity": "pmi",
+  "popularity_days": 1,
+  "history_days": 14,
+  "history_order": "recent_first",
+  "i2i_days": 14,
+  "coview_minutes": 60,
+  "min_common_users": 2,
+  "popularity_limit": 200,
+  "history_limit": 200,
+  "i2i_limit": 200,
+  "rrf_offset": 120,
+  "history_share": 0.37069304397562064,
+  "i2i_share_of_remainder": 0.6243368782870367,
+  "favorite_weight": 0,
+  "message_weight": 0,
+  "two_tower": {
+    "weight": 0.1,
+    "limit": 200
+  }
+}
