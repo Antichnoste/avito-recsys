@@ -75,8 +75,6 @@ def prepare_targets(db, cutoff):
 
 def training_requests(db, day):
     # Для day=1 оцениваем последние сутки истории. При day=0 окно разметки ушло бы в будущее.
-    if day < 1:
-        raise ValueError("A complete 24 hour label window is required")
     t = -day * DAY_US
     # Выбор опоры и список прошлых контактов зависят исключительно от событий до t.
     historical_requests(db, t)

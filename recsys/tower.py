@@ -15,7 +15,6 @@ class TwoTower(nn.Module):
     def __init__(self):
         super().__init__()
         # Таблицы объявлений, микрокатегорий и регионов общие для обеих башен.
-        # Вектор покупателя нужен только на стороне запроса.
         self.item_a = nn.Embedding(1 << 18, 32, sparse=True)
         self.item_b = nn.Embedding(1 << 18, 32, sparse=True)
         self.user = nn.Embedding(1 << 18, 24, sparse=True)
@@ -39,14 +38,14 @@ class TwoTower(nn.Module):
         return ((values * multiplier) & 0xFFFFFFFF) >> (32 - bits)
 
     def item_id_embedding(self, items):
-        # Два разных хеша уменьшают риск того, что разные ID получат один и тот же вектор.
-        # Для опоры и кандидата используем один способ кодирования.
+        # Два разных хеша уменьшают риск колизии
+        # Для опоры и кандидата используем один способ кодирования
         first = self.item_a(self.token(items, 2654435761, 18))
         second = self.item_b(self.token(items ^ (items >> 13), 2246822519, 18))
         return torch.cat((first, second), dim=1)
 
     def market_embedding(self, microcats, regions):
-        # Объединяем контекст микрокатегории и региона, сохраняя их как отдельные признаки.
+        # Объединяем контекст микрокатегории и региона, сохраняя их как отдельные признаки
         return torch.cat(
             (
                 self.microcat(self.token(microcats, 2654435761, 14)),
@@ -179,8 +178,6 @@ def retrieve(db, model, seen_items, seen_users, path, device):
                         result["items"].append(ids_for_request[kept].tolist())
                         result["scores"].append(scores_for_request[kept].tolist())
 
-    # Сохраняем параллельные списки в Parquet. Их позиции понадобятся для RRF,
-    # а численные значения сходства станут признаками ранкера.
     db.register("tower_output", pd.DataFrame(result))
     db.sql("""SELECT user_id::INTEGER AS user_id,anchor_item_id::INTEGER AS anchor_item_id,
                items::INTEGER[] AS items,scores::FLOAT[] AS scores FROM tower_output""").write_parquet(

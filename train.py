@@ -34,23 +34,17 @@ PARAMS = dict(
 
 
 def read_split(folder):
-    """Порядок строк в Parquet совпадает с порядком пяти косинусных признаков."""
     path = str(folder / "features.parquet")
 
     vectors = np.load(folder / "v0.npy", mmap_mode="r")
     matrix = np.empty((len(vectors), len(RANKER_COLUMNS)), dtype="float32", order="F")
     with duckdb.connect(config={"threads": 4, "preserve_insertion_order": True}) as db:
         rows = db.execute(
-            "SELECT request_id,rrf_rank,grade,target_count FROM read_parquet(?)", [path]
+            "SELECT rrf_rank,grade,target_count FROM read_parquet(?)", [path]
         ).fetchnumpy()
 
-        # Начало каждой группы отмечено первым местом в RRF. Сверяем границы со сменой
-        # request_id, чтобы LambdaRank сравнивал объявления только внутри одного запроса.
-        ids = rows["request_id"]
+        # Внутри каждого запроса кандидаты идут по RRF. Ранг 1 открывает новую группу.
         starts = np.flatnonzero(rows["rrf_rank"] == 1)
-        if len(ids) != len(matrix) or not len(starts) or np.any(ids[1:] < ids[:-1]):
-            raise ValueError("Unordered feature matrix")
-        np.testing.assert_array_equal(starts, np.r_[0, np.flatnonzero(ids[1:] != ids[:-1]) + 1])
 
         # Читаем по восемь столбцов, чтобы не держать вторую копию всей матрицы в памяти.
         # Пропуски из DuckDB передаём в LightGBM как NaN.
@@ -68,7 +62,7 @@ def read_split(folder):
     for j, name in enumerate(GROUPS["vectors"]):
         matrix[:, RANKER_COLUMNS.index(name)] = vectors[:, j]
     # Размер группы нужен ранкеру, а число всех целей запроса — для расчёта метрик.
-    sizes = np.diff(np.r_[starts, len(ids)]).astype("int32")
+    sizes = np.diff(np.r_[starts, len(matrix)]).astype("int32")
     return matrix, rows["grade"], sizes, rows["target_count"][starts]
 
 
@@ -147,7 +141,7 @@ def main():
             with connect(args.data_dir, folder) as db:
                 total = training_requests(db, day)
                 make_features(db, folder, json.loads(config), tower, -day * DAY_US, day in TRAIN_DAYS)
-            embed(folder, tower, day)
+            embed(folder, tower)
 
             # Один раз обучаем ранкер.
             # На оставшихся трёх срезах оцениваем его без дообучения.

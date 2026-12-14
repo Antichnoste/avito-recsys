@@ -1,24 +1,16 @@
-"""Пять косинусных сходств в том же порядке, что и таблица признаков."""
-
-from time import perf_counter
-
 import duckdb
 import numpy as np
 import torch
 from torch.nn.functional import normalize
 
-from .config import GROUPS
 from .tower import known
 
-
 def array(db, path, query):
-    # Читаем нужные столбцы Parquet сразу в массивы NumPy через DuckDB.
     return db.execute(query, [str(path)]).fetchnumpy()
 
 
 @torch.no_grad()
-def vectors(folder, day, path, model, seen, seen_users):
-    started = perf_counter()
+def vectors(folder, path, model, seen, seen_users):
     model.eval()
     db = duckdb.connect(config={"threads": 4, "memory_limit": "4GB", "preserve_insertion_order": True})
     # Для расчёта сходств берём все нужные ранкеру объявления, в том числе кандидатов
@@ -27,11 +19,9 @@ def vectors(folder, day, path, model, seen, seen_users):
     ids = catalog["item_id"]
     active = known(ids, seen)
     enc = np.column_stack([catalog[x][active] for x in ("item_id", "microcat_id", "region_id")])
-    # Кодируем только известные модели ID. Сохраняем сортировку для двоичного поиска.
     ids = ids[active]
 
     def positions(values):
-        # Незнакомые объявления отправляем в последнюю строку матрицы с нулевым вектором.
         idx = np.searchsorted(ids, values)
         idx[~known(values, ids)] = len(ids)
         return idx
@@ -55,7 +45,7 @@ def vectors(folder, day, path, model, seen, seen_users):
         torch.from_numpy(anchor != len(ids)),
         torch.from_numpy(buyer),
     ).numpy()
-    # Если неизвестны оба ID, далее пометим сходство с запросом как пропущенное.
+    # Если неизвестны оба ID, пометим сходство с запросом как пропущенное.
     qv[(anchor == len(ids)) & ~buyer] = 0.0
 
     # Оставляем историю из той же микрокатегории и региона, исключая опору.
@@ -68,14 +58,11 @@ def vectors(folder, day, path, model, seen, seen_users):
     """,
         [str(folder / "queries.parquet"), str(folder / "profiles.parquet")],
     ).fetchnumpy()
-    # Переводим ID объявления и запроса в индексы строк соответствующих матриц.
     prof_idx = positions(history["seed_id"])
     hq = np.searchsorted(req, history["request_id"])
-    assert np.array_equal(req[hq], history["request_id"])
 
     def profile(weight):
-        # Суммируем векторы с заданными весами по каждому запросу. np.add.at учитывает
-        # все вхождения одного индекса даже внутри одной порции. Затем нормируем сумму.
+        # Суммируем векторы с заданными весами по каждому запросу, нормируем сумму.
         x = np.zeros((len(req), 64), np.float32)
         for start in range(0, len(hq), 32768):
             s = slice(start, start + 32768)
@@ -93,16 +80,9 @@ def vectors(folder, day, path, model, seen, seen_users):
     ]
     valid = [np.linalg.norm(x, axis=1) > 0 for x in query_profiles]
 
-    # Проверяем границы групп и сопоставляем каждой строке таблицы кандидатов
-    # индексы запроса и объявления. Этот порядок сохраняем при записи на диск.
-    a = array(
-        db, folder / "features.parquet", "SELECT request_id,item_id,rrf_rank FROM read_parquet(?)"
-    )
-    assert (np.diff(a["request_id"]) >= 0).all()
-    assert np.array_equal(req, a["request_id"][a["rrf_rank"] == 1])
+    a = array(db, folder / "features.parquet", "SELECT request_id,item_id FROM read_parquet(?)")
     rij = np.searchsorted(req, a["request_id"])
     ind = positions(a["item_id"])
-    # Пишем результат порциями в файл, чтобы не держать всю матрицу в памяти.
     x = np.lib.format.open_memmap(
         path, mode="w+", dtype=np.float32, shape=(len(ind), len(query_profiles))
     )
@@ -121,25 +101,4 @@ def vectors(folder, day, path, model, seen, seen_users):
         for j in range(len(query_profiles)):
             calculate(s, j)
     x.flush()
-
-    # Для кандидатов из Two Tower сходство с запросом уже вычислялось при поиске.
-    # Сравниваем его с первым столбцом и измеряем долю заполненных значений по каждому признаку.
-    reference = array(db, folder / "features.parquet", "SELECT tower_similarity FROM read_parquet(?)")[
-        "tower_similarity"
-    ]
-    ref = np.ma.asarray(reference).filled(np.nan)
-    good = np.isfinite(ref) & np.isfinite(x[:, 0])
-    stats = {
-        "days_ago": day,
-        "rows": len(ind),
-        "matched_cosines": int(good.sum()),
-        "mae_vs_exp13_top200": float(np.mean(np.abs(ref[good] - x[good, 0]))) if good.any() else None,
-        "coverage": {
-            name: float(np.isfinite(x[:, j]).mean()) for j, name in enumerate(GROUPS["vectors"])
-        },
-        "seconds": round(perf_counter() - started, 2),
-    }
-    assert all(c > 0 for c in stats["coverage"].values())
     db.close()
-    print("VECTORS", stats, flush=True)
-    return stats

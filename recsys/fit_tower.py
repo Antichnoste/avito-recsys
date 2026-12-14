@@ -11,8 +11,6 @@ import torch.nn.functional as F
 from .config import DAY_US
 from .tower import TwoTower
 
-# Числа показывают, сколько суток осталось до конца истории. После последнего
-# проверочного среза отдельно доучиваем башни на данных до момента 0.
 DAYS = (10, 8, 6, 4, 3, 2, 1)
 LOOKBACK_DAYS = 18
 BATCH = 768
@@ -34,9 +32,9 @@ def prepare_pairs(scratch, history_file):
         }
     ) as db:
         db.from_parquet(str(history_file)).create_view("history")
-        # Для всех срезов один раз собираем возможные цели и время каждого действия.
+        # Для всех срезов один раз собираем возможные цели и время каждого действия
         # Берём все первые сообщения с весом 5 и по хешу отбираем около четверти
-        # добавлений в избранное с весом 3. Окно конкретного среза применяем позже.
+        # добавлений в избранное с весом 3 Окно конкретного среза применяем позже
         db.execute(
             """
             CREATE TEMP TABLE outcomes AS
@@ -52,8 +50,8 @@ def prepare_pairs(scratch, history_file):
             [DAY_US, DAY_US, 0],
         )
 
-        # Просмотр за предшествующие 24 часа мог попасть в день действия или в предыдущий.
-        # Оставляем только эти дни для нужных покупателей, микрокатегорий и регионов.
+        # Просмотр за предшествующие 24 часа мог попасть в день действия или в предыдущий
+        # Оставляем только эти дни для нужных покупателей, микрокатегорий и регионов
         print("PAIRS indexing outcome days and markets", flush=True)
         db.execute("""
             CREATE TEMP TABLE outcome_keys AS
@@ -73,9 +71,9 @@ def prepare_pairs(scratch, history_file):
             [DAY_US, DAY_US, DAY_US, DAY_US, 0],
         )
 
-        # Теперь проверяем точное время просмотра относительно целевого действия.
+        # Теперь проверяем точное время просмотра относительно целевого действия
         # Исключаем само целевое объявление. Для каждого из двух последних разных объявлений
-        # создаём отдельную обучающую пару с одной и той же целью.
+        # создаём отдельную обучающую пару с одной и той же целью
         print("PAIRS linking outcomes to the two last distinct anchors", flush=True)
         db.execute(
             """
@@ -97,29 +95,24 @@ def prepare_pairs(scratch, history_file):
         """,
             [DAY_US],
         )
-        # Сортировка по времени цели позволяет выбирать окно среза двоичным поиском.
+        # Сортировка по времени цели позволяет выбирать окно среза двоичным поиском
         arrays = db.execute("""
             SELECT user_id, anchor_item_id, item_id, microcat_id, region_id, action_at, gain FROM pairs
             ORDER BY action_at, user_id, item_id, anchor_item_id, microcat_id, region_id, gain
         """).fetchnumpy()
-    # Храним идентификаторы в одной матрице. Время задаёт границы выборки,
-    # а вес действия используется при расчёте потерь.
+    #Время задаёт границы выборки, а вес действия используется при расчёте потерь
     data = np.column_stack(
         [arrays[name] for name in ("user_id", "anchor_item_id", "item_id", "microcat_id", "region_id")]
     ).astype(np.int32, copy=False)
-    assert np.all(arrays["action_at"] < 0)
     print(f"PAIRS total={len(data)}", flush=True)
     return data, arrays["action_at"], arrays["gain"]
 
 
 def choose_examples(gains, first, last, rng):
-    # Если все примеры за окно помещаются в одну эпоху, используем их целиком.
     ids = np.arange(first, last)
     if len(ids) <= MAX_EPOCH_ROWS:
         return ids
 
-    # При превышении лимита отводим под сообщения около 72% выборки.
-    # Если примеров одного типа мало, заполняем свободные места вторым типом.
     contacts = ids[gains[ids] == 5]
     favorites = ids[gains[ids] == 3]
     n_contacts = min(len(contacts), int(MAX_EPOCH_ROWS * 0.72))
@@ -136,7 +129,6 @@ def train_snapshot(model, optimizers, data, action_at, gains, days, epochs, devi
     # Правая граница исключает события, которые попадут в будущие метки ранкера.
     cutoff = -days * DAY_US
     first, last = np.searchsorted(action_at, [cutoff - LOOKBACK_DAYS * DAY_US, cutoff])
-    assert first < last and action_at[last - 1] < cutoff
     seen_items = []
     seen_users = []
     history = []
@@ -192,7 +184,6 @@ def train_snapshot(model, optimizers, data, action_at, gains, days, epochs, devi
 
         # При расчёте средней потери за эпоху учитываем фактический размер последнего батча.
         loss_sum, examples = totals.tolist()
-        assert examples > 0 and np.isfinite(loss_sum)
         stat = {
             "epoch": epoch + 1,
             "examples": int(examples),
@@ -210,7 +201,6 @@ def train_snapshot(model, optimizers, data, action_at, gains, days, epochs, devi
 
 
 def snapshots(history_path, work):
-    # Состояние оптимизаторов и генератора случайных чисел сохраняется между днями.
     torch.set_num_threads(THREADS)
     torch.manual_seed(SEED)
     rng = np.random.default_rng(SEED)

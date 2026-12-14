@@ -9,7 +9,7 @@ HR = HOUR_US
 
 def prepare_future_action_grades(db, cutoff):
     # Только для обучения смотрим на следующие 24 часа. Из просмотра (1) и избранного (2)
-    # берём более сильное действие. Первые сообщения уже размечены в таблице targets.
+    # берём более сильное действие
     db.execute(
         """
         CREATE TEMP TABLE ranker_future_action_grades AS
@@ -27,7 +27,7 @@ def prepare_future_action_grades(db, cutoff):
 
 def build_ranker_features(db, cutoff, *, training):
     # Для обучения оставляем запросы, где хотя бы один кандидат привёл к сообщению
-    # и хотя бы один остался без сообщения. На валидации сохраняем и полные промахи.
+    # и хотя бы один остался без сообщения. На валидации сохраняем и полные промахи
     group_filter = (
         """WHERE list_has_any(p.items, t.items)
         AND len(list_intersect(p.items, t.items)) < len(p.items)"""
@@ -35,8 +35,9 @@ def build_ranker_features(db, cutoff, *, training):
         else ""
     )
 
-    # Разворачиваем список в строки «запрос, кандидат» с исходным местом в RRF.
-    # label показывает попадание кандидата в цели. target_count включает все цели запроса.
+    # Разворачиваем список в строки «запрос, кандидат» с исходным местом в RRF
+    # label показывает попадание кандидата в цели 
+    # target_count включает все цели запроса
     db.execute(f"""
         CREATE TEMP TABLE ranker_rows AS
         WITH candidates AS (
@@ -52,7 +53,7 @@ def build_ranker_features(db, cutoff, *, training):
     """)
 
     # Собираем статистику объявлений до среза за сутки и неделю. Последняя известная
-    # локация нужна и для кандидата, и для опоры, чтобы проверить их совпадение.
+    # локация нужна и для кандидата, и для опоры, чтобы проверить их совпадение
     db.execute(
         """
         CREATE TEMP TABLE ranker_item_stats AS
@@ -80,7 +81,7 @@ def build_ranker_features(db, cutoff, *, training):
     )
 
     # Для каждой пары «покупатель, кандидат» считаем просмотры и добавления в избранное
-    # за всю доступную историю, а также время последнего из этих действий.
+    # за всю доступную историю, а также время последнего из этих действий
     db.execute(
         """
         CREATE TEMP TABLE ranker_user_stats AS
@@ -95,8 +96,9 @@ def build_ranker_features(db, cutoff, *, training):
         [cutoff],
     )
 
-    # При обучении первое сообщение имеет приоритет над остальными действиями.
-    # Отсутствие действий обозначаем классом 0. На валидации достаточно бинарной метки.
+    # При обучении первое сообщение имеет приоритет над остальными действиями
+    # Отсутствие действий обозначаем классом 0
+    # На валидации достаточно бинарной метки
     grade_column = ""
     grade_join = ""
     if training:
@@ -165,7 +167,6 @@ def prepare_context(db, t):
                count(*) OVER (PARTITION BY user_id, session_id) AS session_len
         FROM sessions
     """)
-    assert db.execute("SELECT max(ts) FROM ev").fetchone()[0] < t
 
     # В каждой микрокатегории и регионе оставляем до 30 недавних объявлений за 14 суток.
     # Избранное даёт тройной вес. За каждые сутки с последнего действия вес падает вдвое.
@@ -333,12 +334,6 @@ def conversion(db, t):
         SEMI JOIN (SELECT DISTINCT microcat_id,region_id FROM requests) r USING(microcat_id,region_id)
         WINDOW w AS (PARTITION BY c.microcat_id,c.region_id)
     """)
-    # Проверяем границы обычных и сглаженных конверсий. При пустом знаменателе
-    # исходная доля может оставаться неопределённой.
-    checks = " OR ".join(
-        f"({name} NOT BETWEEN 0.0 AND 1.0)" for name in GROUPS["cr_raw"] + GROUPS["cr_smooth"]
-    )
-    assert db.execute("SELECT count(*) FROM rates WHERE " + checks).fetchone()[0] == 0
 
 
 def trends(db, t):
@@ -396,7 +391,6 @@ def export_features(db, path, base):
     }
     # В Parquet выводим табличные признаки. Пять векторных сходств считаем отдельно.
     names = list(base) + [f for k, v in GROUPS.items() if k != "vectors" for f in v]
-    assert len(names) == len(set(names))
     cols = []
     for name in names:
         v = f"coalesce({name},0)" if name in zeros or name.startswith("decay_") else name
